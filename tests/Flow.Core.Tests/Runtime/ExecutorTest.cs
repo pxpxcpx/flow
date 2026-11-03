@@ -1,12 +1,13 @@
 ﻿using Flow.Core.Abstractions.Enums;
 using Flow.Core.Models.Context;
 using Flow.Core.Runtime;
+using Flow.Core.Tests.TestModels;
 using Flow.Shared.Enums;
 using Flow.Shared.Metadata;
 using Flow.Shared.Utils;
 using JetBrains.Annotations;
 
-namespace Flow.UnitTests.CoreTests.Runtime;
+namespace Flow.Core.Tests.Runtime;
 
 [TestClass]
 [TestSubject(typeof(Executor))]
@@ -76,7 +77,7 @@ public class SimpleFuncExecutorTests
     }
 
     [TestMethod]
-    public async Task Execute_WithAsyncNode_ShouldExecuteAsyncNode()
+    public void Execute_WithAsyncNode_ShouldExecuteAsyncNode()
     {
         // Arrange
         var asyncNode = new TestAsyncNode();
@@ -88,13 +89,19 @@ public class SimpleFuncExecutorTests
         var executor = new Executor(_function);
 
         // Act
-        await executor.Execute();
-
-        // Assert
-        // Wait 100ms cause it is fire and forget.
-        // await Task.Delay(50, TestContext.CancellationToken);
-        Assert.IsTrue(asyncNode.Executed);
-        Assert.AreEqual((int)NodeStates.Finished, _asyncNode1.State.ExtractFieldIn(NodeStates.LifecycleMask));
+        executor.Execute().Block(_ =>
+        {
+            Console.WriteLine("Assertion failed, exception detected.");
+            Assert.Fail();
+        }, () =>
+        {
+            // Assert
+            Assert.IsTrue(asyncNode.Executed);
+            Assert.AreEqual((int)NodeStates.Finished, asyncNode.State.ExtractFieldIn(NodeStates.LifecycleMask));
+        });
+        
+        // Conclusion:
+        // - DO NOT call Fire(...) again in Execute() or ExecuteAsync(), the executor will change the state machine.
     }
 
     [TestMethod]

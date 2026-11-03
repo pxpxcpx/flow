@@ -10,6 +10,7 @@
   <Folder Name="/demos/">
     <!--Project Path="demos/Flow.Demos.AutomationDemo/Flow.Demos.AutomationDemo.csproj" /-->
   </Folder>
+  <Folder Name="/docs/" />
   <Folder Name="/libs/" />
   <Folder Name="/plugins/" />
   <Folder Name="/plugins/app-plugins/" />
@@ -29,14 +30,17 @@
     <Project Path="src/Flow.Shared/Flow.Shared.csproj" />
   </Folder>
   <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
     <File Path=".gitignore" />
     <File Path="global.json" />
     <File Path="LICENSE" />
     <File Path="README.md" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Flow.Automation.Tests/Flow.Automation.Tests.csproj" />
+    <Project Path="tests/Flow.Core.Tests/Flow.Core.Tests.csproj" Id="131473b0-6da0-445c-b3ca-134cbe04e229" />
+    <Project Path="tests/Flow.Shared.Tests/Flow.Shared.Tests.csproj" />
     <Project Path="tests/Flow.Tests.FeasibilityTest/Flow.Tests.FeasibilityTest.csproj" />
     <Project Path="tests/Flow.Tests.GeneratingTest/Flow.Tests.GenerationTest.csproj" />
-    <Project Path="tests/Flow.UnitTests/Flow.UnitTests.csproj" />
   </Folder>
 </Solution>

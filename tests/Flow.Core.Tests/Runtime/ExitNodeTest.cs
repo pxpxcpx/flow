@@ -1,7 +1,7 @@
-﻿using Flow.Core.Models.Nodes;
+﻿using Flow.Core.Models.NodeImpls;
 using JetBrains.Annotations;
 
-namespace Flow.UnitTests.CoreTests.Runtime;
+namespace Flow.Core.Tests.Runtime;
 
 [TestClass]
 [TestSubject(typeof(ExitNode))]

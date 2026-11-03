@@ -1,4 +1,4 @@
-﻿namespace Flow.UnitTests.AutomationTests.Messaging;
+﻿namespace Flow.Automation.Tests.Messaging;
 
 internal class TestHandler
 {

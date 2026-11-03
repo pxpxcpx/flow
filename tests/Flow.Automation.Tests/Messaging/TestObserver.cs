@@ -1,6 +1,6 @@
 ﻿using Flow.Automation.Messaging.Messages;
 
-namespace Flow.UnitTests.AutomationTests.Messaging;
+namespace Flow.Automation.Tests.Messaging;
 
 internal class TestObserver : IObserver<EventMessage>
 {

@@ -3,7 +3,7 @@ using Flow.Core.Models.NodeImpls;
 using Flow.Shared.Metadata;
 using JetBrains.Annotations;
 
-namespace Flow.UnitTests.CoreTests.Runtime;
+namespace Flow.Core.Tests.Runtime;
 
 [TestClass]
 [TestSubject(typeof(EntryNode))]

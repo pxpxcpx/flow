@@ -1,9 +1,8 @@
 ﻿using Flow.Shared.Abstractions;
-using Flow.Shared.Enums;
 using Flow.Shared.Metadata;
 using Flow.Shared.Models;
 
-namespace Flow.UnitTests.CoreTests;
+namespace Flow.Core.Tests.TestModels;
 
 internal class TestNode : Node;
 

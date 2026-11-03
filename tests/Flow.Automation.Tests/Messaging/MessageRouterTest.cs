@@ -1,7 +1,7 @@
 ﻿using Flow.Automation.Messaging.Components;
 using JetBrains.Annotations;
 
-namespace Flow.UnitTests.AutomationTests.Messaging;
+namespace Flow.Automation.Tests.Messaging;
 
 [TestClass]
 [TestSubject(typeof(MessageRouter))]

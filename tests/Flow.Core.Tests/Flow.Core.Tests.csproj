@@ -5,13 +5,11 @@
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <EnableMSTestRunner>true</EnableMSTestRunner>
-    <OutputType>Exe</OutputType>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="JetBrains.Annotations" Version="2026.2.0" />
-    <PackageReference Include="MSTest" Version="4.4.1" />
+    <PackageReference Include="MSTest" Version="4.0.2" />
   </ItemGroup>
 
   <ItemGroup>
@@ -19,8 +17,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\sdk\Flow.SDK\Flow.SDK.csproj" />
-    <ProjectReference Include="..\..\src\Flow.Automation\Flow.Automation.csproj" />
     <ProjectReference Include="..\..\src\Flow.Core\Flow.Core.csproj" />
     <ProjectReference Include="..\..\src\Flow.Shared\Flow.Shared.csproj" />
   </ItemGroup>

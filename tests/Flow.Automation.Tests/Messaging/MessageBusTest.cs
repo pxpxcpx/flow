@@ -2,7 +2,7 @@
 using Flow.Automation.Messaging.Messages;
 using JetBrains.Annotations;
 
-namespace Flow.UnitTests.AutomationTests.Messaging;
+namespace Flow.Automation.Tests.Messaging;
 
 [TestClass]
 [TestSubject(typeof(MessageBus<>))]
