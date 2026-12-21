@@ -1,7 +1,9 @@
 ﻿using Flow.Core.Abstractions.Enums;
 using Flow.Core.Abstractions.Interfaces;
 using Flow.Core.Models.Context;
+using Flow.Core.Runtime;
 using Flow.Shared.Abstractions;
+using Flow.Shared.Infrastructures;
 using ExecutionContext = Flow.Core.Models.Context.ExecutionContext;
 
 namespace Flow.Core.Models.Controlling;
@@ -18,7 +20,7 @@ internal sealed record Frame : IStateMachine<FrameStates, FrameEvents>
     /// <summary>
     /// Related <see cref="IFunction"/>.
     /// </summary>
-    public IFunction Function { get; init; }
+    public Function Function { get; init; }
 
     /// <summary>
     /// Parent of this frame, null when this frame itself is the root.
@@ -33,13 +35,27 @@ internal sealed record Frame : IStateMachine<FrameStates, FrameEvents>
     /// <summary>
     /// Indicates the id of the node which this frame should return to after the execution.
     /// </summary>
-    public Guid? ReturnTo { get; set; }
+    public Guid[]? ReturnTo { get; set; }
 
+    /// <summary>
+    /// Count of nodes (almost async) which is being executed.
+    /// </summary>
+    public DynamicCountdown ExecutingCount { get; }
+    
     /// <summary>
     /// Pending count.
     /// </summary>
-    public int Pending { get; }
+    public DynamicCountdown PendingCount { get; }
 
+    public Queue<Guid> PendingNodes { get; init; }
+    
+    /// <summary>
+    /// Count of nodes requested to be executed but not yet.
+    /// </summary>
+    public DynamicCountdown RequestedCount { get; }
+
+    public Queue<Guid> RequestedNodes { get; init; }
+    
     /// <summary>
     /// Execution context of <see cref="Function"/>.
     /// </summary>
@@ -50,6 +66,15 @@ internal sealed record Frame : IStateMachine<FrameStates, FrameEvents>
 
     /// <inheritdoc />
     public FrameStates PreviousState { get; private set; }
+
+    // ReSharper disable once UnusedMember.Local
+#pragma warning disable CS8618
+    private Frame()
+    {
+        // disabled
+    }
+#pragma warning restore CS8618
+
 
     /// <summary>
     /// Initialize a new Frame.
@@ -65,7 +90,13 @@ internal sealed record Frame : IStateMachine<FrameStates, FrameEvents>
         Function = function;
         Current = current;
         ExecutionContext = executionContext;
-        Pending = 0;
+        
+        ExecutingCount = new DynamicCountdown(0);
+        PendingCount = new DynamicCountdown(0);
+        RequestedCount = new DynamicCountdown(0);
+        
+        RequestedNodes = new Queue<Guid>();
+        PendingNodes = new Queue<Guid>();
 
         Fire(FrameEvents.Initialize);
     }
@@ -85,14 +116,14 @@ internal sealed record Frame : IStateMachine<FrameStates, FrameEvents>
             (FrameStates.Suspended, FrameEvents.Continue) => FrameStates.Ready,
             // Only those that are in a Suspended state will receive the Resume event.
             // Otherwise, there could be other possibilities for the previous state.
-            (FrameStates.Suspended, FrameEvents.Resume) => PreviousState, 
+            (FrameStates.Suspended, FrameEvents.Resume) => PreviousState,
             (_, FrameEvents.Terminate) => FrameStates.Terminated,
             _ => null
         };
 
-        if (newState is null) 
+        if (newState is null)
             return false;
-        
+
         // Only legal combinations can change these states.
         PreviousState = State;
         State = newState.Value;

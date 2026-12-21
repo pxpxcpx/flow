@@ -6,7 +6,7 @@ public interface IFactory<out T>
     /// Create instance of <see cref="T"/>.
     /// </summary>
     /// <returns></returns>
-    T? Create();
+    static abstract T? Create();
 }
 
 public interface IFactory<out T, in TParam>
@@ -16,5 +16,5 @@ public interface IFactory<out T, in TParam>
     /// </summary>
     /// <param name="param"></param>
     /// <returns></returns>
-    T? Create(TParam param);
+    static abstract T? Create(TParam param);
 }

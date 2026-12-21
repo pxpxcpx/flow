@@ -49,7 +49,7 @@ public sealed class DependencyManager : IFactory<DependencyManager, string>
     /// <param name="dependencyFolderPath"></param>
     /// <returns></returns>
     /// <exception cref="InvalidOperationException"></exception>
-    public DependencyManager Create(string dependencyFolderPath)
+    public static DependencyManager Create(string dependencyFolderPath)
     {
         if (_instance is null)
         {

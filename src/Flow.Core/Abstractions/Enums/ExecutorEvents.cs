@@ -24,6 +24,6 @@ public enum ExecutorEvents
     //
     ResultMask         = 0b_1111_0000, // For internal ues only.
     Unspecified = 16, // 0b_0001_0000, 16
-    Success     = 32, // 0b_0010_0000, 17
-    Fail        = 48, // 0b_0011_0000, 18
+    Success     = 32, // 0b_0010_0000, 32
+    Fail        = 48, // 0b_0011_0000, 48
 }

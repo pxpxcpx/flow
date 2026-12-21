@@ -1,9 +1,12 @@
-﻿namespace Flow.Shared.Infrastructures;
+﻿using System.Diagnostics;
+
+namespace Flow.Shared.Infrastructures;
 
 /// <summary>
 /// Dynamic counting support for async tasks. Is similar to <see cref="CountdownEvent"/>.
-/// Can't be reset, use <see cref="Add"/> to add counting.
+/// Can't be reset, use <see cref="Increase"/> to add counting.
 /// </summary>
+[DebuggerDisplay("CurrentCount = {CurrentCount}")]
 public sealed class DynamicCountdown
 {
     private volatile int _currentCount;
@@ -56,7 +59,7 @@ public sealed class DynamicCountdown
     /// </summary>
     /// <param name="amount"></param>
     /// <exception cref="ArgumentOutOfRangeException"><see cref="amount"/> is negative or 0.</exception>
-    public void Add(int amount = 1)
+    public void Increase(int amount)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
 
@@ -74,7 +77,7 @@ public sealed class DynamicCountdown
     /// </summary>
     /// <param name="amount"></param>
     /// <exception cref="ArgumentOutOfRangeException"><see cref="amount"/> is negative or 0.</exception>
-    public void Signal(int amount = 1)
+    public void Decrease(int amount)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(amount);
 
@@ -111,7 +114,7 @@ public sealed class DynamicCountdown
             return true;
 
         // wait async for timeout
-        var delayTask = Task.Delay(timeout ?? TimeSpan.MaxValue, cancellationToken ?? CancellationToken.None);
+        var delayTask = Task.Delay(timeout ?? new TimeSpan(-1), cancellationToken ?? CancellationToken.None);
         var completedTask = await Task.WhenAny(waitTask, delayTask).ConfigureAwait(false);
 
         if (completedTask == waitTask)
@@ -135,7 +138,7 @@ public sealed class DynamicCountdown
     private static TaskCompletionSource<bool> CreatePendingSource()
         // Option "RunContinuationsAsynchronously" can prevent the synchronous execution
         // of the waiters' continuations when calling SetResult,
-        // avoiding the blocking of the caller of Signal for a long time, and also preventing certain deadlock scenarios.
+        // avoiding the blocking of the caller of Decrease for a long time, and also preventing certain deadlock scenarios.
         => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private static TaskCompletionSource<bool> CreateCompletedSource()
@@ -144,4 +147,10 @@ public sealed class DynamicCountdown
         tcs.SetResult(true);
         return tcs;
     }
+    
+    public void operator +=(int r)
+        => Increase(r);
+    
+    public void operator -=(int r)
+        => Decrease(r);
 }

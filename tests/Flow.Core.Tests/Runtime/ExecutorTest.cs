@@ -69,7 +69,7 @@ public class SimpleFuncExecutorTests
         var executor = new Executor(_function);
 
         // Act
-        await executor.Execute();
+        await executor.ExecuteAsync();
 
         // Assert
         Assert.IsTrue(_syncNode1.Executed);
@@ -89,7 +89,7 @@ public class SimpleFuncExecutorTests
         var executor = new Executor(_function);
 
         // Act
-        executor.Execute().Block(_ =>
+        executor.ExecuteAsync().Block(_ =>
         {
             Console.WriteLine("Assertion failed, exception detected.");
             Assert.Fail();
@@ -111,7 +111,7 @@ public class SimpleFuncExecutorTests
         var executor = new Executor(_function);
 
         // Act
-        await executor.Execute();
+        await executor.ExecuteAsync();
 
         // Assert - no exception, executor should finish
         Assert.IsTrue(_syncNode1.Executed);

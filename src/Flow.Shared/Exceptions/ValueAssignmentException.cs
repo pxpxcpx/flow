@@ -2,7 +2,7 @@
 
 namespace Flow.Shared.Exceptions;
 
-public class ValuePassingException : Exception
+public class ValueAssignmentException : Exception
 {
     public readonly int ScriptId;
 
@@ -10,11 +10,11 @@ public class ValuePassingException : Exception
 
     public readonly Wrapper? Detail;
 
-    public ValuePassingException()
+    public ValueAssignmentException()
     {
     }
 
-    public ValuePassingException(string message, int scriptId = 0, int step = 0, Wrapper? detail = null)
+    public ValueAssignmentException(string message, int scriptId = 0, int step = 0, Wrapper? detail = null)
         : base(message)
     {
         ScriptId = scriptId;

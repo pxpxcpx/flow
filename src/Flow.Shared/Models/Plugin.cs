@@ -24,7 +24,7 @@ public abstract class Plugin : IPlugin
         if (_disposed)
             return;
 
-        // TODO: Release unmanaged resources here.
+        // Release unmanaged resources here.
 
         _disposed = true;
     }

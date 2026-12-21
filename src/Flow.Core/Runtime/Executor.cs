@@ -1,150 +1,237 @@
 ﻿using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using Flow.Core.Abstractions.Enums;
 using Flow.Core.Abstractions.Interfaces;
 using Flow.Core.Models.Context;
+using Flow.Core.Models.Controlling;
 using Flow.Shared.Abstractions;
 using Flow.Shared.Enums;
 using Flow.Shared.Exceptions;
+using Flow.Shared.Infrastructures;
 using Flow.Shared.Results;
 using Flow.Shared.Utils;
+using ExecutionContext = Flow.Core.Models.Context.ExecutionContext;
 
 namespace Flow.Core.Runtime;
 
 /// <summary>
 /// The executor of the <see cref="Function"/>.
 /// </summary>
-public class Executor : IDisposable, IStateMachine<ExecutorStates, ExecutorEvents>, IProcessControllable
+public sealed class Executor : IDisposable, IStateMachine<ExecutorStates, ExecutorEvents>, IProcessControllable
 {
+    /// <summary>
+    /// Indicates whether the execution has completed successfully.
+    /// </summary>
     private bool _completed;
 
-    private INode? _current;
+    /// <summary>
+    /// <c>true</c> when cancellation requested or exit reached.  
+    /// </summary>
+    private bool _completionRequested;
 
-    private Function _function;
+    /// <summary>
+    /// Root frame, created only when an execution start.
+    /// </summary>
+    private readonly Frame _root;
 
-    [NotNull] 
-    private Queue<INode>? _currentPendingNodes;
+    /// <summary>
+    /// Temporary storage of frame, used to looking for related frame by the function.
+    /// </summary>
+    private Dictionary<Function, Frame> _frameCache = new();
 
-    // To solve the problem of exiting directly before asynchronous nodes have been executed.
-    private int _executingNodesCount;
+    //
+    // We deleted the field "_cfr"(current frame) and "_current"(current node)
+    // Since although the "Call" function invokes parallel asynchronous nodes in different functions,
+    // some nodes may call the "OnComplete" function after completing their tasks.
+    // And both of these functions use the current frame, but they may come from different functions.
+    // Using global field to storage the "only one function" may cause inconsistency
+    // during above asynchronous operation. 
+    //
+    /// <summary>
+    /// Queue of frames ready to be executed.
+    /// </summary>
+    private Queue<Frame> _readyFrames = new();
 
-    private readonly Stack<KeyValuePair<Function, Queue<INode>>> _backupStack;
+    /// <summary>
+    /// Count of frames request to be executed.
+    /// </summary>
+    private DynamicCountdown _requestedFrameCount = new(0);
 
-    private readonly SemaphoreSlim _semaphoreSlim = new(1);
+    /// <summary>
+    /// Count of frames pended.
+    /// </summary>
+    private DynamicCountdown _pendingFrameCount = new(0);
 
-    // TODO: Context manager? How it works???
-    private readonly InstanceManager<Guid> _instanceManager;
+    /// <summary>
+    /// Token source dispatching tokens to components and nodes to cancel the execution.
+    /// Canceled when internal cancellation occurs or caller <see cref="_ct"/> cancelled.
+    /// </summary>
+    private readonly CancellationTokenSource _cts = new();
 
-    [Obsolete("Remove soon", error: false)]
-    public ProcessorStatus Status { get; private set; }
+    /// <summary>
+    /// Token to cancel the execution. Dispatched and will be called by the caller.
+    /// </summary>
+    private readonly CancellationToken _ct;
 
+    /// <summary>
+    /// Token source dispatching tokens to components and nodes to pause or resume the execution.
+    /// Triggered when caller <see cref="_ct"/> cancelled.
+    /// </summary>
+    private readonly PauseTokenSource _pts = new();
+
+    /// <summary>
+    /// Token to pause or resume the execution. Dispatched and will be called by the caller.
+    /// </summary>
+    private readonly PauseToken _pt;
+
+    /// <inheritdoc />
     public ExecutorStates State { get; private set; }
 
+    /// <inheritdoc />
     public ExecutorStates PreviousState { get; private set; }
 
+    /// <summary>
+    /// Result of the execution.
+    /// </summary>
     public VoidResult? Result { get; private set; }
 
-    public Executor(Function function, InstanceManager<Guid>? instanceManager = null)
+    /// <summary>
+    /// Initialize an executor.
+    /// </summary>
+    /// <param name="function"></param>
+    /// <param name="executionContext"></param>
+    /// <exception cref="ArgumentNullException"></exception>
+    public Executor(Function function, ExecutionContext? executionContext = null)
     {
-        _currentPendingNodes = new Queue<INode>();
-        _instanceManager = instanceManager ?? new InstanceManager<Guid>();
-        _function = function ?? throw new ArgumentNullException(nameof(function));
+        _pt = _pts.Token;
+        _ct = _cts.Token;
 
-        _backupStack = new Stack<KeyValuePair<Function, Queue<INode>>>();
+        _root = CreateFrame(function, function.Entry.RuntimeId, null, executionContext);
 
-        Status = ProcessorStatus.Ready;
+        State = ExecutorStates.Ready;
+        Fire(ExecutorEvents.Initialize);
     }
 
     /// <summary>
     /// Check if this is the exit.
     /// </summary>
     /// <returns></returns>
-    private bool IsExit(INode node)
-        => Equals(_function.Exit, node);
+    private bool IsExit(Frame frame, INode node)
+        => Equals(frame.Function.Exit, node);
 
     /// <summary>
     /// Execute the script.
     /// </summary>
-    public async Task Execute()
+    public async Task ExecuteAsync()
     {
-        await Execute(_function.Entry);
+        // Add the root to queue and signal.
+        _readyFrames.Enqueue(_root);
+        _requestedFrameCount.Increase(1);
+
+        // Add the entry and signal.
+        _root.RequestedNodes.Enqueue(_root.Function.Entry.RuntimeId);
+        _root.RequestedCount.Increase(1);
+
+        // Await the main loop.
+        await FrameLoop();
     }
 
+    private static Frame CreateFrame(Function function, Guid entryGuid, Guid[]? returnGuids, ExecutionContext? context)
+        => new(function, entryGuid, context);
+
     /// <summary>
-    /// Invoke a node and its subsequent nodes iteratively.
+    /// Main loop of execution. Invoke a frame and its sub frames iteratively.
     /// </summary>
-    /// <param name="node"></param>
-    private async Task<VoidResult> Execute(INode node)
+    private async Task<VoidResult> FrameLoop() // TODO
     {
-        _current = node;
-        _currentPendingNodes.Enqueue(node);
+        var success = false;
+
+        // TODO: frame and node loop
+        await _requestedFrameCount.WaitAsync();
+        var frame = _readyFrames.Dequeue();
 
         while (true)
         {
-            await _semaphoreSlim.WaitAsync();
-
-            if (_completed)
+            // check the status
+            if (_completionRequested || _completed)
                 break;
-            
+            if (_pt.IsPaused)
+                await _pt.WaitWhilePausedAsync(_ct);
+
+            // wait for execution request
+            await frame.RequestedCount.WaitAsync(null, _ct);
+
+            // check for executor state
             var lfs = State.ExtractFieldIn(ExecutorStates.LifecycleMask, ExtractState);
             if (lfs is ExecutorStates.Suspended or ExecutorStates.Finished)
                 return VoidResult.Completed();
 
-            var n = _currentPendingNodes.Dequeue();
+            // get the available node
+            var nid = frame.RequestedNodes.Dequeue();
+            var n = frame.Function.GetNode(nid);
 
-            if (IsExit(n))
-            {
-                ReturnToPreviousFunction();
-                _semaphoreSlim.Release(1);
-                continue;
-            }
-            
-            await ExecuteSingle(n);
-            _current = n;
+            // if (IsExit(frame, n))
+            // {
+            //     GotoCallerFrame(frame);
+            //     frame.RequestedCount.Increase(1);
+            //     continue;
+            // }
 
-            var nextIds = MoveNext(n);
+            ExecuteSingle(frame, n);
+
+            var nextIds = MoveNext(frame, n);
 
             // If the node does not have a subsequent node.
             if (nextIds is null || nextIds.Length == 0) continue;
 
             // Enqueue subsequent nodes.
-            EnqueueNodes(nextIds);
+            EnqueueNodes(frame, nextIds);
         }
 
-        return VoidResult.Completed();
+        return success ? VoidResult.Ok() : VoidResult.Completed();
     }
 
     /// <summary>
-    /// Pass the arguments and invoke a single node.
+    /// 
     /// </summary>
+    private async Task InvokeAvailableNodes(Frame frame)
+    {
+        
+    }
+
+    /// <summary>
+    /// Assign the arguments, invoke a single node and return.
+    /// </summary>
+    /// <param name="frame"></param>
     /// <param name="node">Single node to be invoked.</param>
-    private Task ExecuteSingle(INode node)
+    private void ExecuteSingle(Frame frame, INode node) // TODO
     {
         if (!node.IsEnabled)
-            return Task.CompletedTask;
+            return;
 
         // If the node has unfilled values:
         if (node.GetUnfilledRequiredValues().Any())
         {
-            if (!TryGetValueFromSource(node))
+            if (!TryGetValueFromSource(frame, node))
             {
-                node.MarkAs(NodeStatus.Waiting);
-                return Task.CompletedTask;
+                node.Fire(NodeEvents.Suspend);
+                return;
             }
         }
 
         // If the node requires an instance.
+        // ReSharper disable once SuspiciousTypeConversion.Global
         if (node is IInstanceRequired)
         {
-            if (!TryPassContextToNode(node))
+            if (!TryAssignContextToNode(frame, node))
             {
-                node.MarkAs(NodeStatus.Waiting);
-                return Task.CompletedTask;
+                node.Fire(NodeEvents.Suspend);
+                return;
             }
         }
 
         var success = true;
-        node.Status |= NodeStatus.Running;
+        frame.ExecutingCount.Increase(1);
+        node.Fire(NodeEvents.Start);
 
         // Attention:
         // If the same node implements both synchronous and asynchronous interfaces,
@@ -154,111 +241,132 @@ public class Executor : IDisposable, IStateMachine<ExecutorStates, ExecutorEvent
             // If possible, execute this method on the node.
             case IExecutableNode en:
             {
-                Interlocked.Increment(ref _executingNodesCount);
-                try
-                {
-                    en.Execute();
-                }
-                catch (Exception ex)
-                {
-                    success = false;
-                    OnNodeError(ex, en);
-                }
-
-                OnNodeCompleted(en);
+                success = ExecuteExecutable(frame, en);
                 break;
             }
 
             // Execute asynchronously if the node implements the IAsyncExecutableNode.
             case IAsyncExecutableNode aen:
             {
-                Interlocked.Increment(ref _executingNodesCount);
-                aen.ExecuteAsync()
-                    .Await(ex =>
-                        {
-                            success = false;
-                            OnNodeError(ex, aen);
-                        },
-                        () => { OnNodeCompleted(aen); });
+                ExecuteAsyncExecutable(frame, aen);
+                break;
+            }
+
+            case IValueAsyncExecutableNode van:
+            {
+                ExecuteValueAsyncExecutable(frame, van);
                 break;
             }
 
             // Function node
             case IFunction fn:
             {
-                SwitchToSubFunction(fn);
+                GotoSubFunction(frame, fn);
                 break;
             }
 
             default:
-                return Task.CompletedTask;
+                return;
         }
 
-        if (success)
-        {
-            node.Status |= NodeStatus.Completed;
-            node.Status |= NodeStatus.Ready;
-        }
+        node.Fire(NodeEvents.Complete);
+        if (success) node.Fire(NodeEvents.Success);
 
-        if (!PassResults(node))
-            Result = VoidResult.Err(new ValuePassingException());
-
-        return Task.CompletedTask;
+        // TODO: separation for processing and value
+        if (!AssignResults(frame, node))
+            Result = VoidResult.Err(new ValueAssignmentException());
     }
 
-    private void OnNodeError(Exception ex, INode node)
+    /// <summary>
+    /// Execute an <see cref="IExecutable">executable</see> node.
+    /// </summary>
+    private bool ExecuteExecutable(Frame frame, IExecutableNode en)
     {
-        node.Status |= NodeStatus.Failed;
+        try
+        {
+            en.Execute();
+        }
+        catch (Exception ex)
+        {
+            OnNodeError(ex, en);
+            return false;
+        }
+
+        OnNodeCompleted(frame, en);
+        return true;
+    }
+
+    /// <summary>
+    /// Execute an <see cref="IAsyncExecutable">async executable</see> node.
+    /// </summary>
+    private void ExecuteAsyncExecutable(Frame frame, IAsyncExecutableNode aen)
+    {
+        aen.ExecuteAsync()
+            .Forget(ex => OnNodeError(ex, aen),
+                () => { OnNodeCompleted(frame, aen); });
+    }
+
+    /// <summary>
+    /// Execute a <see cref="IValueAsyncExecutable">value-async executable</see> node.
+    /// </summary>
+    private void ExecuteValueAsyncExecutable(Frame frame, IValueAsyncExecutableNode van)
+    {
+        van.ExecuteAsync()
+            .Await(ex => OnNodeError(ex, van),
+                () => { OnNodeCompleted(frame, van); });
+    }
+
+    /// <summary>
+    /// Handle exceptions during the node execution.
+    /// </summary>
+    /// <param name="ex"></param>
+    /// <param name="node"></param>
+    private static void OnNodeError(Exception ex, INode node)
+    {
+        node.Fire(NodeEvents.Fail);
         var result = node.Result;
         Debug.WriteLine($"Exception detected: {ex.Message}, result: {result}");
     }
 
-    private void OnNodeCompleted(INode node)
+    /// <summary>
+    /// Operations after the completion of the node execution.
+    /// </summary>
+    /// <param name="frame"></param>
+    /// <param name="node"></param>
+    private void OnNodeCompleted(Frame frame, INode node)
     {
         if (_completed) return;
-        Interlocked.Decrement(ref _executingNodesCount);
+        frame.ExecutingCount.Decrease(1);
 
         // When a (async) node completed its execution, we only need to check if the node is the exit.
         // If it is one exit:
-        if (IsExit(node))
+        if (IsExit(frame, node))
         {
             // Set the _completed to true.
-            if (_executingNodesCount == 0 || _function.ExitImmediately)
-                _completed = true;
+            if (frame.PendingCount.CurrentCount == 0 || frame.Function.ExitImmediately)
+                RequestCompleteInternal();
 
             // And call function Execute(...) to finish.
-            _semaphoreSlim.Release(1);
+            frame.RequestedCount.Increase(1);
             return;
         }
 
         // It isn't:
         // Call function Execute(...) to execute.
-        _semaphoreSlim.Release();
-#if DEBUG
-        Debug.WriteLine($"Completed node: {node.RuntimeId}\nSemaphoreSlim: {_semaphoreSlim.CurrentCount}");
-#endif
+        frame.RequestedCount.Increase(1);
+
+        // TODO
+        Debug.WriteLine(
+            $"Completed node: {node.RuntimeId}, Current frame pending count: {frame.PendingCount.CurrentCount}");
     }
 
-    private void EnqueueNodes(Guid[] nextIds)
+    private void EnqueueNodes(Frame frame, Guid[] nextIds)
     {
         foreach (var nextId in nextIds)
         {
-            var next = _function.GetNode(nextId);
-            _currentPendingNodes.Enqueue(next);
+            frame.RequestedNodes.Enqueue(nextId);
+            frame.RequestedCount.Increase(1);
         }
-    }
-
-    /// <summary>
-    /// Used to actively attempt to invoke nodes
-    /// marked as <see cref="NodeStatus.Waiting"/> after parameters have been passed.
-    /// </summary>
-    /// <param name="node"></param>
-    private void TryEnqueueIfNodeIsWaiting(INode node)
-    {
-        if (node.Status != NodeStatus.Waiting)
-            return;
-
-        _currentPendingNodes.Enqueue(node);
     }
 
     /// <summary>
@@ -266,44 +374,48 @@ public class Executor : IDisposable, IStateMachine<ExecutorStates, ExecutorEvent
     /// </summary>
     /// <param name="node">Current node</param>
     /// <returns></returns>
-    private Guid[]? MoveNext(INode node)
+    private static Guid[]? MoveNext(Frame frame, INode node)
     {
-        if (node is IControlStatement csn)
-        {
-            var i = csn.ReturnedPort;
-            return _function.GetRuntimeGuid(node) is not { } cid ? null : _function.GetNextProgressNodes(cid, i);
-        }
+        if (node is not IControlStatement csn)
+            return frame.Function.GetRuntimeGuid(node) is not { } id ? null : frame.Function.GetNextProgressNodes(id);
 
-        return _function.GetRuntimeGuid(node) is not { } id ? null : _function.GetNextProgressNodes(id);
+        var i = csn.ReturnedPort;
+        return frame.Function.GetRuntimeGuid(node) is not { } cid ? null : frame.Function.GetNextProgressNodes(cid, i);
     }
 
     /// <summary>
     /// Check the stack and return to origin function (caller).
     /// </summary>
-    private void ReturnToPreviousFunction()
+    private void GotoCallerFrame(Frame current)
     {
-        // _backupStack                             --return-> previous level
-        // And if here's nothing to pop, which means the whole script was executed.
-        if (!_backupStack.TryPop(out var pl))
+        var p = current.Parent;
+
+        if (p is null || p == _root)
         {
-            _completed = true;
+            RequestCompleteInternal();
             return;
         }
 
-        _function = pl.Key;
+        CopyOutputs(current.Function, p.Function.GetNode(current.ReturnTo![0]));
 
-        // backup                                   --rejoin-> _currentPendingNodes
-        _currentPendingNodes = Clone(pl.Value);
-
-        // Pass results                             -> next
-        PassResults(pl.Key);
+        _readyFrames.Enqueue(p);
+        _pendingFrameCount.Decrease(1);
+        _requestedFrameCount.Increase(1);
     }
 
-    /// <summary>
-    /// Switch to function inside a function.
-    /// </summary>
-    /// <param name="node"><see cref="Function"/></param>
-    private void SwitchToSubFunction(IFunction node)
+    private void GotoSubFunction(Frame cfr, IFunction f)
+    {
+        if (f is not Function fn)
+            throw new InvalidOperationException();
+
+        var returnPoint = cfr.Function.GetNextProgressNodes(fn.RuntimeId);
+        // var nfr = CreateFrame(fn);
+
+        CopyInputs(fn, fn.Entry);
+    }
+
+#if false
+    private void SwitchToSubFunction(IFunction node) // TODO
     {
         if (node is not Function f)
             throw new InvalidOperationException();
@@ -316,13 +428,19 @@ public class Executor : IDisposable, IStateMachine<ExecutorStates, ExecutorEvent
         _backupStack.Push(pair);
 
         // result of the previous node (Re-assign)  -> function.Entry
-        ResendInputs(f, f.Entry);
+        CopyInputs(f, f.Entry);
 
         // node.Entry                               -> _currentPendingQueue
         _function = f;
         _currentPendingNodes.Enqueue(f.Entry);
     }
+#endif
 
+    /// <summary>
+    /// Clone the node queue.
+    /// </summary>
+    /// <param name="nodes"></param>
+    /// <returns></returns>
     private static Queue<INode> Clone(Queue<INode> nodes)
         => new(nodes);
 
@@ -331,15 +449,15 @@ public class Executor : IDisposable, IStateMachine<ExecutorStates, ExecutorEvent
     /// </summary>
     /// <param name="node">The node has completed processing and is ready to transmit the results to the next node</param>
     /// <returns></returns>
-    private bool PassResults(INode node)
+    private static bool AssignResults(Frame frame, INode node) // TODO
     {
-        if (_function.GetRuntimeGuid(node) is not { } rt) return false;
-        if (_function.GetVariableTarget(rt) is not { } targets) return false;
+        if (frame.Function.GetRuntimeGuid(node) is not { } rt) return false;
+        if (frame.Function.GetVariableTarget(rt) is not { } targets) return false;
 
         var success = true;
         foreach (var p in targets)
         {
-            var targetNode = _function.GetNode(p.NodeId);
+            var targetNode = frame.Function.GetNode(p.NodeId);
             if (node is IFunction fn)
                 targetNode = fn.Entry;
 
@@ -350,7 +468,8 @@ public class Executor : IDisposable, IStateMachine<ExecutorStates, ExecutorEvent
                 continue;
             }
 
-            TryEnqueueIfNodeIsWaiting(targetNode);
+            // TODO: separation for processing and value
+            // TryEnqueueIfNodeIsWaiting(targetNode);
         }
 
         return success;
@@ -361,15 +480,15 @@ public class Executor : IDisposable, IStateMachine<ExecutorStates, ExecutorEvent
     /// </summary>
     /// <param name="node">Node that requires passing values</param>
     /// <returns></returns>
-    private bool TryGetValueFromSource(INode node)
+    private static bool TryGetValueFromSource(Frame frame, INode node)
     {
-        if (_function.GetRuntimeGuid(node) is not { } rt) return false;
-        if (_function.GetSourceVariableConnections(rt) is not { } source) return false;
+        if (frame.Function.GetRuntimeGuid(node) is not { } rt) return false;
+        if (frame.Function.GetSourceVariableConnections(rt) is not { } source) return false;
 
         var success = true;
         foreach (var p in source)
         {
-            var sn = _function.GetNode(p.Source.NodeId);
+            var sn = frame.Function.GetNode(p.Source.NodeId);
             object? value;
 
             // If the value source is a value generator
@@ -392,17 +511,17 @@ public class Executor : IDisposable, IStateMachine<ExecutorStates, ExecutorEvent
     }
 
     /// <summary>
-    /// Try to get a context from the InstanceManager, and pass it to the node.
+    /// Try to get a context from the ExecutionContext, and pass it to the node.
     /// <remarks>The node must implements <see cref="IInstanceRequired"/>.</remarks>
     /// </summary>
-    private bool TryPassContextToNode(INode node)
+    private static bool TryAssignContextToNode(Frame frame, INode node)
     {
-        if (_function.GetRuntimeGuid(node) is not { } rt) return false;
-        if (_function.GetRelatedContext(rt) is not { } rc) return false;
+        if (frame.Function.GetRuntimeGuid(node) is not { } rt) return false;
+        if (frame.Function.GetRelatedContext(rt) is not { } rc) return false;
 
         try
         {
-            ((IInstanceRequired)node).Instance = _instanceManager.TryFindContextObject(rc);
+            ((IInstanceRequired)node).Instance = frame.ExecutionContext.TryFindContextObject(rc);
             return true;
         }
         catch
@@ -415,7 +534,7 @@ public class Executor : IDisposable, IStateMachine<ExecutorStates, ExecutorEvent
     /// Resend one node's inputs to the other one.
     /// </summary>
     /// <remarks>Ensure two nodes' input metadata can be match.</remarks>
-    private bool ResendInputs(INode source, INode target)
+    private static bool CopyInputs(INode source, INode target)
     {
         // Match two nodes' metadata
         if (source.InputVariableMetadata is null
@@ -427,6 +546,12 @@ public class Executor : IDisposable, IStateMachine<ExecutorStates, ExecutorEvent
         for (var i = 0; i < source.Inputs.Length; i++)
             target.Inputs[i] = source.Inputs[i];
 
+        return true;
+    }
+
+    private bool CopyOutputs(INode source, INode target)
+    {
+        // TODO
         return true;
     }
 
@@ -515,42 +640,51 @@ public class Executor : IDisposable, IStateMachine<ExecutorStates, ExecutorEvent
         return true;
     }
 
+    private void OnError(Exception exception)
+    {
+        throw new NotImplementedException();
+    }
+
+    /// <summary>
+    /// Stop the execution temporarily.
+    /// </summary>
     public void Pause()
     {
-        Status |= ProcessorStatus.Paused;
+        Fire(ExecutorEvents.Pause);
     }
 
+    /// <summary>
+    /// Restart the execution.
+    /// </summary>
     public void Resume()
     {
-        Status |= ProcessorStatus.Running;
-        if (_current is null)
-        {
-            Execute().Await();
-            return;
-        }
-
-        Execute(_current).Await();
+        throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Cancel and terminate the execution.
+    /// </summary>
     public void Cancel()
     {
-        Fire(ExecutorEvents.Cancel);
+        throw new NotImplementedException();
     }
 
-    private void Stop()
+    private void RequestCompleteInternal()
     {
-        Fire(ExecutorEvents.Cancel);
-        Status |= ProcessorStatus.Cancelled;
-        _completed = true;
-        Dispose();
+        _completionRequested = true;
+
+        var ok = false;
+
+        if (ok) // sth else here
+        {
+            Fire(ExecutorEvents.Complete);
+            _completed = true;
+        }
     }
 
+    /// <inheritdoc />
     public void Dispose()
     {
-        _instanceManager.Dispose();
-        _function.Dispose();
-        _semaphoreSlim.Dispose();
-
-        GC.SuppressFinalize(this);
+        _cts.Dispose();
     }
 }

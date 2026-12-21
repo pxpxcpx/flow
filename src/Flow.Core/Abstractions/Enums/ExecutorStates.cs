@@ -12,11 +12,6 @@ public enum ExecutorStates
     LifecycleMask = 0b_0001_1111,
     
     /// <summary>
-    /// Initialized state, executor had just been activated.
-    /// </summary>
-    Idle          = 0b_0000_0001,
-    
-    /// <summary>
     /// Executor is ready to run. All services, requirements are ready.
     /// </summary>
     Ready         = 0b_0000_0010,
